@@ -12,6 +12,9 @@ import re
 import sys
 import tempfile
 
+import stpenv
+
+stpenv.require()
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH as A
 from docx.oxml.ns import qn
@@ -433,6 +436,12 @@ def check_docx(path, R):
     holes = [t for t in T if re.search(r'_{3,}|\bХХ+%?|TODO|\[вставить|Lorem', t)]
     if holes:
         R.warn('–', f'Незаполненных мест: {len(holes)} – заполнить или оставить под ручку', holes[0])
+    for pat, what in ((r'\*\*[^*\n]+\*\*|(?m:^#{1,6} \S)|```|(?<!`)`[^`\n]+`(?!`)', 'Разметка Markdown'),
+                      (r'\{[tfears]:[^}\n]+\}', 'Необработанная ссылка генератора')):
+        x = next((t for i, t in enumerate(T) if kinds.get(i) != 'code' and re.search(pat, t)), None) or next(
+            (c.text for q in b if isinstance(q, Table) for r in q.rows for c in r.cells if re.search(pat, c.text)), None)
+        if x:
+            R.err('–', f'{what} попала в текст работы', x)
     if re.search(r'Error! |Ошибка! ', full):
         R.err('–', 'Битая ссылка Word («Ошибка! …»)')
     i = next((j for j, t in enumerate(T) if t == 'РЕФЕРАТ'), None)
@@ -517,8 +526,7 @@ def check_table(t, cap, k, R):
 
 
 def check_pdf(pdf, R):
-    import fitz
-    d = fitz.open(pdf)
+    d = stpenv.pdflib().open(pdf)
     L = []
     for p in d:
         it = [(b[1], b[3], ' '.join(b[4].split())) for b in p.get_text('blocks') if b[6] == 0 and b[4].strip()]
@@ -579,29 +587,24 @@ def check_pdf(pdf, R):
     return n
 
 
-def main():
-    a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    a.add_argument('docx')
-    a.add_argument('--pdf', help='готовый PDF (лучше всего – сохранённый из Word)')
-    a.add_argument('--no-pdf', action='store_true', help='не проверять вёрстку страниц')
-    a.add_argument('--json', action='store_true')
-    x = a.parse_args()
+def run(docx, pdf=None, layout=True, as_json=False):
+    """Проверить файл, напечатать отчёт, вернуть число ошибок."""
     R = Report()
-    check_docx(x.docx, R)
+    check_docx(docx, R)
     n = None
-    if not x.no_pdf:
+    if layout:
         try:
-            if x.pdf:
-                n = check_pdf(x.pdf, R)
+            if pdf:
+                n = check_pdf(pdf, R)
             else:
                 with tempfile.TemporaryDirectory() as t:
                     f = os.path.join(t, 'a.pdf')
-                    render.to_pdf(x.docx, f)
+                    render.to_pdf(docx, f)
                     n = check_pdf(f, R)
-        except (RuntimeError, ImportError) as e:
-            R.warn('–', f'Вёрстка страниц не проверена: {e}')
+        except RuntimeError as e:       # непроверенная вёрстка – не «всё хорошо»
+            R.err('вёрстка', f'Страницы НЕ проверены. {e}')
     e = sum(i['level'] == 'ОШИБКА' for i in R.x)
-    if x.json:
+    if as_json:
         print(json.dumps(dict(pages=n, errors=e, warnings=len(R.x) - e, items=R.x), ensure_ascii=False, indent=1))
     else:
         for i in sorted(R.x, key=lambda i: i['level']):
@@ -609,7 +612,17 @@ def main():
             print(f'{i["level"]}  [{"СТП " + c if c[0].isdigit() or c.startswith("прил") else c}]  {i["message"]}'
                   + (f'\n         «{i["where"]}»' if i['where'] else ''))
         print(f'\nИтого: ошибок {e}, проверить глазами {len(R.x) - e}' + (f', страниц в файле {n}' if n else ''))
-    return 1 if e else 0
+    return e
+
+
+def main(argv=None):
+    a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    a.add_argument('docx')
+    a.add_argument('--pdf', help='готовый PDF (лучше всего – сохранённый из Word)')
+    a.add_argument('--no-pdf', action='store_true', help='не проверять вёрстку страниц')
+    a.add_argument('--json', action='store_true')
+    x = a.parse_args(argv)
+    return 1 if run(x.docx, x.pdf, not x.no_pdf, x.json) else 0
 
 
 if __name__ == '__main__':

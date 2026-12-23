@@ -15,13 +15,24 @@ SYM = dict(
     Gamma='Γ', Delta='Δ', Theta='Θ', Lambda='Λ', Xi='Ξ', Pi='Π', Sigma='Σ', Phi='Φ', Psi='Ψ', Omega='Ω',
     cdot='·', times='×', div='÷', pm='±', le='≤', leq='≤', ge='≥', geq='≥', ne='≠', neq='≠',
     approx='≈', equiv='≡', sim='~', infty='∞', partial='∂', nabla='∇', to='→', rightarrow='→',
-    in_='∈', notin='∉', subset='⊂', cup='∪', cap='∩', forall='∀', exists='∃', ldots='…', dots='…',
+    in_='∈', notin='∉', subset='⊂', cup='∪', cap='∩', forall='∀', exists='∃', ldots='…', dots='…', cdots='…', qquad='    ', mid='|', ll='≪', gg='≫', propto='∝', angle='∠', ell='ℓ',
     degree='°', circ='°', quad='  ', prime='′')
 SYM['lambda'] = SYM.pop('lambda_')
 SYM['in'] = SYM.pop('in_')
 FUNC = {'sin', 'cos', 'tg', 'ctg', 'tan', 'arcsin', 'arccos', 'arctg', 'lg', 'ln', 'log', 'exp',
         'max', 'min', 'lim', 'sign', 'mod'}
+ACC = {'vec': '\u20d7', 'hat': '\u0302', 'tilde': '\u0303', 'dot': '\u0307'}
 NARY = {'sum': '∑', 'prod': '∏', 'int': '∫', 'oint': '∮'}
+
+
+def clean(s):
+    """Привести к нашему подмножеству то, что модели пишут по привычке: $…$, \\[…\\], окружение cases."""
+    s = re.sub(r'^\s*(\$\$?|\\\[|\\\()|(\$\$?|\\\]|\\\))\s*$', '', s.strip()).strip()
+
+    def cases(m):
+        rows = [re.sub(r'\s*&\s*', r'\\quad ', r).strip() for r in re.split(r'\\\\', m.group(1))]
+        return r'\cases{' + ';; '.join(r for r in rows if r) + '}'
+    return re.sub(r'\\begin\{cases\}(.*?)\\end\{cases\}', cases, s, flags=re.S)
 
 
 def tokens(s):
@@ -32,7 +43,7 @@ class _P:
     """Разбор в дерево: ('r', текст, прямой?) и составные узлы."""
 
     def __init__(self, s):
-        self.t, self.i = tokens(s), 0
+        self.t, self.i = tokens(clean(s)), 0
 
     def peek(self):
         return self.t[self.i] if self.i < len(self.t) else None
@@ -117,7 +128,7 @@ class _P:
             t = {'-': '−', '*': '·'}.get(t, t)
             return ('r', t, not re.match('[A-Za-z]', t))
         c = t[1:]
-        if c == 'frac':
+        if c in ('frac', 'dfrac', 'tfrac'):
             return ('frac', self.group(), self.group())
         if c == 'sqrt':
             self.space()
@@ -127,10 +138,14 @@ class _P:
                 deg = self.seq((']',))
                 self.next()
             return ('sqrt', deg, self.group())
-        if c in ('text', 'mathrm'):
+        if c in ('text', 'mathrm', 'operatorname', 'textrm'):
             return ('r', self.raw(), True)
         if c in ('overline', 'bar'):
             return ('bar', self.group())
+        if c in ACC:
+            return ('acc', ACC[c], self.group())
+        if c in ('displaystyle', 'limits', 'nolimits', '!'):
+            return None
         if c in NARY:
             return ('nary', NARY[c])
         if c in FUNC:
@@ -198,6 +213,8 @@ def _node(n):
         return f'<m:rad>{hide}<m:deg>{_x(n[1])}</m:deg><m:e>{_x(n[2])}</m:e></m:rad>'
     if k == 'bar':
         return f'<m:bar><m:barPr><m:pos m:val="top"/></m:barPr><m:e>{_x(n[1])}</m:e></m:bar>'
+    if k == 'acc':
+        return f'<m:acc><m:accPr><m:chr m:val="{n[1]}"/></m:accPr><m:e>{_x(n[2])}</m:e></m:acc>'
     if k == 'd':
         return (f'<m:d><m:dPr><m:begChr m:val="{escape(n[1])}"/><m:endChr m:val="{escape(n[2])}"/></m:dPr>'
                 f'<m:e>{_x(n[3])}</m:e></m:d>')

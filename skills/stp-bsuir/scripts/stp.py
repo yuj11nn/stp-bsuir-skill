@@ -16,6 +16,9 @@ import re
 import sys
 import tempfile
 
+import stpenv
+
+stpenv.require()
 from docx import Document
 from docx.enum.section import WD_SECTION
 from docx.enum.style import WD_STYLE_TYPE
@@ -50,9 +53,37 @@ KINDS = {
     'реферат': ('реферата', 'реферату', ''),
     'типовой расчёт': ('типового расчёта', 'типовому расчёту', ''),
 }
+ALIAS = {'диплом': 'дипломный проект', 'курсовая': 'курсовая работа', 'курсовой': 'курсовой проект',
+         'лабораторная работа': 'отчёт по лабораторной работе', 'лабораторная': 'отчёт по лабораторной работе',
+         'отчёт по лабораторной': 'отчёт по лабораторной работе', 'практика': 'отчёт по практике'}
+SAVED = {}                                     # собранные файлы: {путь: черновик?}, читает run.py
+MATH = r'\$(?=\S)[^$\n]+?(?<=\S)\$(?!\d)'        # $x$ – символ, а «$5 и $10» – цены
 UNITS = (r'мм|см|дм|км|м|мс|мкс|нс|с|мин|ч|сут|г|кг|т|А|мА|мкА|В|мВ|кВ|Вт|мВт|кВт|МВт|Ом|кОм|МОм|Ф|мкФ|нФ|пФ|Гн|мГн|'
          r'Гц|кГц|МГц|ГГц|дБ|Н|Па|кПа|МПа|Дж|кДж|К|°С|%|бит|байт|Кбайт|Мбайт|Гбайт|Тбайт|кбит/с|Мбит/с|Гбит/с|'
          r'м/с|рад/с|руб\.|р\.|шт\.|ед\.|л\.|тыс\.|млн|млрд|лет|года|год|г\.|гг\.')
+
+
+def clean(t, code=False):
+    """Убрать то, что другие модели приносят с собой: Markdown, управляющие символы, None."""
+    if t is None:
+        return ''
+    t = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', str(t))
+    t = re.sub('[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]', '', str(t))
+    if code:
+        return t
+    t = re.sub(r'\*\*(\S(?:.*?\S)?)\*\*', r'\1', t)
+    t = re.sub(r'(?<!`)`([^`\n]+)`(?!`)', r'\1', t)
+    return re.sub(r'^\s*#{1,6}\s+', '', t)
+
+
+def deep(x):
+    """clean() для вложенных списков и строк таблиц."""
+    return clean(x) if isinstance(x, str) else type(x)(deep(y) for y in x) if type(x) in (list, tuple) else x
+
+
+def bare_caption(t):
+    """Номер ставит программа: «Таблица 1.1 – Название» -> «Название»."""
+    return re.sub(r'^(Таблица|Рисунок|Рис\.|Табл\.)\s*([А-Я]\.)?\d+(\.\d+)*\s*[–—:.-]\s*', '', t)
 
 
 def pf(p, al=None, fi=None, li=None, kn=None):
@@ -105,8 +136,10 @@ class Work:
         section_break – False: разделы идут подряд, а не с новой страницы (для коротких отчётов, 2.2.6)
         """
         if isinstance(kind, str):
+            kind = re.sub(r'^отчет', 'отчёт', re.sub(r'расчет$', 'расчёт', ' '.join(kind.lower().split())))
+            kind = ALIAS.get(kind, kind)
             if kind not in KINDS:
-                raise ValueError(f'kind: {", ".join(KINDS)} – или кортеж из четырёх строк')
+                raise ValueError(f'Неизвестный вид работы «{kind}». Есть: {", ".join(KINDS)} – или кортеж из четырёх строк')
             self.kind, forms = kind, KINDS[kind]
         else:
             self.kind, forms = kind[0], kind[1:]
@@ -125,10 +158,11 @@ class Work:
         self.spacing, self.section_break = spacing, section_break
         self.ops, self.src = [], {}
         self.layout = {'split': {}, 'top': [], 'pull': {}, 'fill': 0}
-        self.notes = []
+        self.notes, self.draft = [], False
 
     # ---------- содержимое: каждый метод добавляет один элемент ----------
     def _add(self, k, **kw):
+        kw = {a: b if a in ('tex', 'path', 'key') or k == 'code' else deep(b) for a, b in kw.items()}
         kw['k'] = k
         self.ops.append(kw)
         return self
@@ -186,17 +220,27 @@ class Work:
         """Абзац. Разметка: {t:ключ} {f:} {e:} {a:} {s:} {r:} – номера, $U_{вх}$ – символ, {n:текст} – сноска."""
         return self._add('p', text=text)
 
+    def _list(self, kind, items, mark):
+        """Маркер ставит программа: свой маркер в начале элемента и пустые элементы убираем."""
+        def one(x):
+            return re.sub(r'^\s*' + mark, '', clean(x)) if not isinstance(x, (tuple, list)) else (one(x[0]), list(x[1]))
+        items = [one(x) for x in items]
+        items = [x for x in items if not isinstance(x, str) or x.strip()]
+        if not items:
+            raise ValueError('Пустое перечисление')
+        return self._add('list', kind=kind, items=items)
+
     def bullets(self, items):
         """Простое перечисление: «– элемент;» (2.3.5)."""
-        return self._add('list', kind='-', items=list(items))
+        return self._list('-', items, r'[-–—•*▪●]\s+')
 
     def numbered(self, items):
         """Сложное перечисление из предложений: «1 Текст.» (2.3.7). Номер без точки."""
-        return self._add('list', kind='1', items=list(items))
+        return self._list('1', items, r'\d+[.)]\s+')
 
     def lettered(self, items):
         """Перечисление, на элементы которого ссылаются: «а) …;», вложенный список – «1) …;» (2.3.8)."""
-        return self._add('list', kind='a', items=list(items))
+        return self._list('a', items, r'[а-яa-z]\)\s+')
 
     def definitions(self, items):
         """Перечень обозначений и сокращений: [(обозначение, расшифровка), …]."""
@@ -213,7 +257,8 @@ class Work:
         close – провести нижнюю линию там, где таблица прервана концом страницы (по умолчанию её нет, 2.6.4).
         """
         n = max(len(r) for r in rows)
-        rows = [list(map(str, r)) for r in rows]
+        rows = [[clean(c) for c in r] for r in rows]
+        caption = bare_caption(caption)
         for r in rows:
             if len(r) not in (1, n):
                 raise ValueError(f'Таблица {key}: в строке {r} ячеек {len(r)}, а нужно {n}')
@@ -228,7 +273,8 @@ class Work:
         paths = [path] if isinstance(path, (str, os.PathLike)) else list(path)
         for x in paths:
             if not os.path.isfile(x):
-                raise FileNotFoundError(x)
+                raise FileNotFoundError(f'Нет картинки {x} (ищу от папки {os.getcwd()}): укажи полный путь')
+        caption = bare_caption(caption)
         for i, x in enumerate(paths):
             self._add('figure', key=key, caption=caption, path=str(x), width=width, height=height,
                       legend=legend if i == len(paths) - 1 else None, sheet=i + 1 if len(paths) > 1 else 0)
@@ -236,7 +282,8 @@ class Work:
 
     def formula(self, key, tex, where=None, here=False, end=None):
         """Формула отдельной строкой (2.4). where – [('U_{вх}', 'напряжение на входе, В'), …]."""
-        return self._add('formula', key=key, tex=[tex] if isinstance(tex, str) else list(tex), where=where or [],
+        return self._add('formula', key=key, tex=[mathml.clean(x) for x in ([tex] if isinstance(tex, str) else tex)],
+                         where=[(a.strip().strip('$').strip(), b) for a, b in where or []],
                          here=here, end=end)
 
     def note(self, text):
@@ -245,11 +292,11 @@ class Work:
 
     def code_listing(self, text, size=10):
         """Текст программы. СТП шрифт листинга не задаёт, «распечатки программ» советует уносить в приложения."""
-        return self._add('code', text=text, size=size)
+        return self._add('code', text=clean(text, True), size=size)
 
     def source(self, key, text):
         """Описание источника по ГОСТ 7.1–2003. В список попадёт в порядке первой ссылки {r:ключ}."""
-        self.src[key] = text
+        self.src[key] = re.sub(r'^\s*(\[\d+\]|\d+[.)])\s+', '', clean(text))
         return self
 
     def sources(self, title='Список использованных источников', tail=()):
@@ -263,7 +310,7 @@ class Work:
 
     def elements_list(self, name, code, rows):
         """Перечень элементов ПЭ3 (1.2.18, прил. Г): строки (поз. обозначение, наименование, кол., примечание)."""
-        rows = [('', r, '', '') if isinstance(r, str) else tuple(r) for r in rows]
+        rows = [('', r, '', '') if isinstance(r, str) else (tuple(r) + ('',) * 4)[:4] for r in rows]
         return self._add('framed', title='Перечень элементов', name=name, code=code, rows=rows, pe=True)
 
     def statement(self, texts=None, graphics=None, code=None):
@@ -280,6 +327,11 @@ class Work:
                 n = self.layout['pull'].get(i, 0)
                 out += [x for x in range(i + 1, i + 1 + n)] + [i]
         return out
+
+    @staticmethod
+    def _bare(t, n):
+        """Номер, который автор написал сам, убираем: «1.2 Аналоги» -> «Аналоги». «2 способа» остаётся."""
+        return re.sub(rf'^\s*(\d+(\.\d+)+\.?|\d+\.|{re.escape(n)}(?=\s+[А-ЯЁA-Z]))\s+', '', t)
 
     def _number(self):
         self.num, self.cites, self.toc = {}, [], []
@@ -301,11 +353,13 @@ class Work:
             elif k == 'h1':
                 h1, h2, it, sb, c = h1 + 1, 0, 0, 0, {}
                 sec = o['n'] = str(h1)
+                o['text'] = self._bare(o['text'], sec)
                 put(o['key'] and 's:' + o['key'], sec)
                 self.toc.append((1, f'{sec} {o["text"]}', i))
             elif k == 'h2':
                 h2, it, sb = h2 + 1, 0, 0
                 o['n'] = f'{sec}.{h2}'
+                o['text'] = self._bare(o['text'], o['n'])
                 put(o['key'] and 's:' + o['key'], o['n'])
                 self.toc.append((2, f'{o["n"]} {o["text"]}', i))
             elif k == 'item':
@@ -331,7 +385,7 @@ class Work:
                     c[k] = c.get(k, 0) + 1
                     o['n'] = f'{sec}.{c[k]}' if sec and (has_h1 or ap) else str(c[k])
                     put({'table': 't:', 'figure': 'f:', 'formula': 'e:'}[k] + o['key'], o['n'])
-            for m in re.findall(r'\{r:([^}]+)\}', json.dumps(o, ensure_ascii=False, default=str)):
+            for m in () if k == 'code' else re.findall(r'\{r:([^}]+)\}', json.dumps(o, ensure_ascii=False, default=str)):
                 for x in re.split(r'\s*,\s*', m):
                     if x not in self.src:
                         raise ValueError(f'Ссылка на источник {x}, а описания source() нет')
@@ -347,7 +401,7 @@ class Work:
                 n = sorted(self.cites.index(x) + 1 for x in re.split(r'\s*,\s*', k[2:]))
                 return '[' + ', '.join(map(str, n)) + ']'
             if k not in self.num:
-                raise ValueError(f'Ссылка {{{k}}} никуда не ведёт')
+                raise ValueError(f'Ссылка {{{k}}} никуда не ведёт. Есть ключи: {", ".join(self.num) or "никаких"}')
             self.used.add(k)
             return self.num[k]
         t = re.sub(r'\{((?:[tfears]:[^}]+)|pages|figures|tables|formulas|sources)\}', ref, t)
@@ -371,7 +425,7 @@ class Work:
             r.font.color.rgb = RGBColor.from_string(f'{len(self.tags):06X}')
 
     def _rich(self, p, text, size=None, tag=None):
-        for part in re.split(r'(\$[^$]+\$|\{n:[^}]+\})', self._text(text)):
+        for part in re.split(rf'({MATH}|\{{n:[^}}]+\}})', self._text(text)):
             if not part:
                 continue
             if part[0] == '$' and len(part) > 2:
@@ -565,6 +619,8 @@ class Work:
         for s in d.sections:
             if not s.footer.is_linked_to_previous:
                 oxml.fix_order(s.footer._element)
+        if self.draft:                  # Word сам предложит обновить содержание при открытии
+            d.settings.element.append(parse_xml(f'<w:updateFields {nsdecls("w")} w:val="true"/>'))
         self.fn.save()
         d.save(out)
 
@@ -1276,9 +1332,8 @@ class Work:
     # ---------- подбор переносов ----------
     def _scan(self, pdf):
         """Страницы пробного PDF: [(y сверху, y снизу, метка), …] и картинки."""
-        import fitz
         res = []
-        with fitz.open(pdf) as d:
+        with stpenv.pdflib().open(pdf) as d:
             for p in d:
                 it = []
                 for b in p.get_text('dict')['blocks']:
@@ -1386,15 +1441,23 @@ class Work:
         self.pages['_body'] = (body or 0) + 1 + self.offset
         self.stats['pages'] = len(pg) + self.offset
 
-    def save(self, out, pdf=None, log=True):
-        """Собрать документ: подобрать переносы таблиц и страницы содержания, сохранить docx (и PDF)."""
+    def save(self, out, pdf=None, log=True, draft=False):
+        """Собрать документ: подобрать переносы таблиц и страницы содержания, сохранить docx (и PDF).
+
+        Без программы вёрстки – ошибка NotReady с командой установки. draft=True соберёт черновик без номеров страниц
+        и переносов таблиц: только если пользователь на это согласен.
+        """
         out = os.path.abspath(out)
+        os.makedirs(os.path.dirname(out), exist_ok=True)
         say = print if log else (lambda *a: None)
         self.notes, self.stats, self.pages = [], {}, {}
         self.layout = {'split': {}, 'top': [], 'pull': {}, 'fill': 0}
-        eng = render.find()
+        eng = None
+        if not draft and os.environ.get('STP_RENDER') != 'none':
+            eng = render.ready(math=any(o['k'] == 'formula' for o in self.ops))
+        self.draft = not eng
         if not eng:
-            self.notes.append('Нет LibreOffice или Word: страницы в содержании не проставлены, таблицы не разбиты. '
+            self.notes.append('ЧЕРНОВИК: страницы в содержании не проставлены, таблицы не разбиты. '
                               'Откройте файл в Word, нажмите Ctrl+A и F9, проверьте переносы таблиц.')
             self.build(out)
         else:
@@ -1438,7 +1501,8 @@ class Work:
         self._advice()
         for x in self.notes:
             say('!', x)
-        say('Готово:', out)
+        SAVED[out] = not eng
+        say('Готово:' if eng else 'Черновик:', out)
         return self
 
     def _advice(self):

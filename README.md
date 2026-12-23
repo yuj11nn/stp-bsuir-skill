@@ -81,22 +81,23 @@ git clone https://github.com/yuj11nn/stp-bsuir-skill.git
 ### Чат без папки скиллов
 
 Если сервис принимает скиллы архивом, загрузите `stp-bsuir.zip` из раздела [Releases](https://github.com/yuj11nn/stp-bsuir-skill/releases). Если нет, приложите этот архив к сообщению
-и напишите: «Распакуй, прочитай SKILL.md и работай по нему». Чтобы получить готовый docx, в чате должно быть доступно выполнение кода. Без него ассистент сможет только отвечать
+и напишите: «Распакуй, прочитай SKILL.md и работай по нему». Чтобы получить готовый docx, в чате должно быть доступно выполнение кода и LibreOffice либо интернет для установки. Без него ассистент сможет только отвечать
 по правилам.
 
-### Что поставить на компьютер
+### Подготовка компьютера
+
+Нужен только Python 3.9 или новее. Остальное скилл ставит сам, обычно это делает агент перед первой работой:
 
 ```bash
-pip install -r skills/stp-bsuir/scripts/requirements.txt
+python3 skills/stp-bsuir/scripts/run.py setup
 ```
 
-И одну программу, которая превращает docx в PDF, – по ней подбираются переносы страниц:
+Команда проверяет вёрстку пробной страницей и ставит то, чего не хватает: пакеты Python, [WordCraft](https://github.com/storytold/wordcraft) (превращает docx в PDF, по нему
+подбираются переносы) и, в Linux, шрифты Liberation. Скачивается до 180 МБ, один раз. Пакеты и WordCraft лежат в `~/.cache/stp-bsuir` (Windows –
+`%LOCALAPPDATA%\stp-bsuir`), шрифты – в `~/.local/share/fonts/stp-bsuir`; чтобы убрать, удалите эти папки. Если уже есть [LibreOffice](https://www.libreoffice.org/) (в Linux
+вместе с `libreoffice-math`) или Word на Windows с `pip install docx2pdf`, скилл возьмёт их.
 
-- [LibreOffice](https://www.libreoffice.org/) – бесплатно, любая система;
-- или Word на Windows с пакетом `pip install docx2pdf`;
-- или `wordcraft-cli`.
-
-Без неё документ тоже соберётся, но страницы в содержании обновите в Word (Ctrl+A, F9), а длинные таблицы разделите сами. Python нужен 3.9 или новее.
+Без программы вёрстки скилл не выдаёт файл за готовый, а останавливается и пишет, чего не хватает.
 
 ## Как пользоваться
 
@@ -138,12 +139,15 @@ pip install -r skills/stp-bsuir/scripts/requirements.txt
 
 ```bash
 cd skills/stp-bsuir
-python assets/example/full.py пример.docx          # образец диплома со всеми элементами
-python scripts/check.py работа.docx                # список нарушений
-python scripts/check.py работа.docx --pdf работа.pdf   # точнее: PDF, сохранённый из Word
-python scripts/preview.py работа.docx лист.png     # все страницы одной картинкой
-python scripts/frame.py лист.drawio --format А1 --code "ГУИР.000000.001 СА" --name "Алгоритм авторизации" --sub "Схема алгоритма"
+python3 scripts/run.py demo пример.docx              # образец диплома со всеми элементами
+python3 scripts/run.py build работа.py               # собрать работу по своему скрипту, проверить, нарисовать страницы
+python3 scripts/run.py check работа.docx             # список нарушений
+python3 scripts/run.py check работа.docx --pdf работа.pdf   # точнее: PDF, сохранённый из Word
+python3 scripts/run.py view работа.docx              # картинки страниц
+python3 scripts/frame.py лист.drawio --format А1 --code "ГУИР.000000.001 СА" --name "Алгоритм авторизации" --sub "Схема алгоритма"
 ```
+
+В Windows пишите `python` или `py` вместо `python3`.
 
 Пример ответа проверки:
 
@@ -171,7 +175,7 @@ skills/stp-bsuir/
 │   ├── graphics.md           рамка, штамп, шифры, схемы, блок-схемы, графики, плакаты
 │   ├── mistakes.md           типичные ошибки: как неправильно и как правильно
 │   └── generator.md          описание генератора
-├── scripts/                  генератор, проверка, просмотр страниц, рамки и штампы
+├── scripts/                  run.py – одна команда на всё; генератор, проверка, просмотр страниц, рамки и штампы
 ├── assets/example/           образец диплома со всеми элементами
 └── evals/                    задания для проверки самого скилла
 ```
